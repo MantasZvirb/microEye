@@ -1,4 +1,4 @@
-from numba import cuda
+from microEye._cuda import CUDA_AVAILABLE
 
 from microEye.analysis.fitting.pyfit3Dcspline.mainfunctions import (
     CPUmleFit_LM,
@@ -6,5 +6,5 @@ from microEye.analysis.fitting.pyfit3Dcspline.mainfunctions import (
     get_roi_list_CMOS,
 )
 
-if cuda.is_available() and len(list(cuda.gpus)) > 0:
+if CUDA_AVAILABLE:
     from microEye.analysis.fitting.pyfit3Dcspline.mainfunctions import GPUmleFit_LM

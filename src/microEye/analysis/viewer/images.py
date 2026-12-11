@@ -10,10 +10,11 @@ import cv2
 import numpy as np
 import pyqtgraph as pg
 import tifffile as tf
-from numba import cuda
 from ome_types import OME
 
-if cuda.is_available():
+from microEye._cuda import CUDA_AVAILABLE
+
+if CUDA_AVAILABLE:
     from microEye.analysis.fitting.pyfit3Dcspline.mainfunctions import GPUmleFit_LM
 else:
 
@@ -813,7 +814,7 @@ class StackView(QtWidgets.QWidget):
 
         if (
             method == FittingMethod.Phasor_2D_CPU
-            or not cuda.is_available()
+            or not CUDA_AVAILABLE
             or not self.get_param(Parameters.LOCALIZE_GPU).value()
         ):
             logger.info('CPU Fit')
@@ -876,7 +877,7 @@ class StackView(QtWidgets.QWidget):
 
             if (
                 method == FittingMethod.Phasor_2D_CPU
-                or not cuda.is_available()
+                or not CUDA_AVAILABLE
                 or not self.get_param(Parameters.LOCALIZE_GPU).value()
             ):
                 logger.info('CPU Fit')

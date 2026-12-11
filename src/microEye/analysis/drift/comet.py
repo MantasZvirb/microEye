@@ -12,10 +12,10 @@ from time import perf_counter_ns
 
 import numba as nb
 import numpy as np
-from numba import cuda
 from scipy.optimize import minimize
 from scipy.spatial import KDTree
 
+from microEye._cuda import CUDA_AVAILABLE
 from microEye.analysis.drift.core import _compute_frame_drift
 from microEye.analysis.drift.segment import adaptive_segmentation
 from microEye.utils.gui_helper import _get_progress_bar
@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 DRIFT_MAX_BOUND_FACTOR = 2.0  # allow drift to exceed max_drift by this factor
 
-if cuda.is_available():
+if CUDA_AVAILABLE:
     import cupy as cp
     import cupyx as cpx
 

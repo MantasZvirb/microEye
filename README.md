@@ -289,6 +289,19 @@ This toolkit is compatible with the [hardware](#hardware) used in our microscope
 
 ### Troubleshooting Installation
 
+**Running without an NVIDIA GPU**
+
+microEye automatically uses CPU processing when CUDA is unavailable, including
+when the NVIDIA runtime cannot be loaded. You do not need to install CUDA to
+launch the application. CPU processing can take longer than GPU processing.
+
+To explicitly disable CUDA for a PowerShell session, run:
+
+```powershell
+$env:NUMBA_DISABLE_CUDA = '1'
+microEye
+```
+
 If you encounter any issues during the installation process, please check the following:
 
 - Ensure that you have the latest version of Python installed (`3.11.9`).

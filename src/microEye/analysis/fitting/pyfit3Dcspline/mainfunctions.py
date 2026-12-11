@@ -4,15 +4,15 @@ import time
 
 import numba as nb
 import numpy as np
-from numba import cuda
 from scipy import ndimage
 
+from microEye._cuda import CUDA_AVAILABLE, cuda
 from microEye.analysis.fitting.pyfit3Dcspline import CPU
 from microEye.analysis.fitting.pyfit3Dcspline.constants import *
 
 logger = logging.getLogger(__name__)
 
-if cuda.is_available() and len(list(cuda.gpus)) > 0:
+if CUDA_AVAILABLE:
     from microEye.analysis.fitting.pyfit3Dcspline import GPU
 
     def GPUmleFit_LM(

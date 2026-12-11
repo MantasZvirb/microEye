@@ -6,7 +6,9 @@ import numpy as np
 import tifffile as tf
 import zarr
 import zarr.storage
-from numba import cuda, njit
+from numba import njit
+
+from microEye._cuda import CUDA_AVAILABLE, cuda
 
 BYTE = 256
 TWELVE_BIT = 2**12
@@ -302,8 +304,11 @@ class uImage:
 
     def calcHist_GPU(self):
         '''
-        Calculate the image histogram using GPU acceleration.
+        Calculate the image histogram using GPU acceleration when available.
         '''
+        if not CUDA_AVAILABLE:
+            return self.calcHist()
+
         image_to_use = self._norm if self._isfloat else self.image
 
         self.n_bins = BYTE if self._image.dtype == np.uint8 else WORD
@@ -648,21 +653,22 @@ class uImage:
         return np.zeros((height, width), dtype=np.uint16)
 
 
-@cuda.jit
-def generate_lut_single_channel_kernel(image, lut, min_value, bin_width, num_bins):
-    row, col = cuda.grid(2)
-    if row < image.shape[0] and col < image.shape[1]:
-        bin_index = min(int((image[row, col] - min_value) / bin_width), num_bins - 1)
-        cuda.atomic.add(lut, bin_index, 1)
+if CUDA_AVAILABLE:
 
+    @cuda.jit
+    def generate_lut_single_channel_kernel(image, lut, min_value, bin_width, num_bins):
+        row, col = cuda.grid(2)
+        if row < image.shape[0] and col < image.shape[1]:
+            bin_index = min(int((image[row, col] - min_value) / bin_width), num_bins - 1)
+            cuda.atomic.add(lut, bin_index, 1)
 
-@cuda.jit
-def generate_lut_multi_channel_kernel(image, lut, min_value, bin_width, num_bins):
-    row, col = cuda.grid(2)
-    channels = lut.shape[1]
-    if row < image.shape[0] and col < image.shape[1]:
-        for channel in range(channels):
-            bin_index = min(
-                int((image[row, col, channel] - min_value) / bin_width), num_bins - 1
-            )
-            cuda.atomic.add(lut, (bin_index, channel), 1)
+    @cuda.jit
+    def generate_lut_multi_channel_kernel(image, lut, min_value, bin_width, num_bins):
+        row, col = cuda.grid(2)
+        channels = lut.shape[1]
+        if row < image.shape[0] and col < image.shape[1]:
+            for channel in range(channels):
+                bin_index = min(
+                    int((image[row, col, channel] - min_value) / bin_width), num_bins - 1
+                )
+                cuda.atomic.add(lut, (bin_index, channel), 1)

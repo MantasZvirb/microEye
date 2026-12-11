@@ -5,16 +5,16 @@ import cv2
 import numba
 import numpy as np
 import pyqtgraph as pg
-from numba import cuda
 from scipy.interpolate import PchipInterpolator, UnivariateSpline
 from scipy.signal import savgol_filter
 
+from microEye._cuda import CUDA_AVAILABLE
 from microEye.analysis.rendering import BaseRenderer
 from microEye.analysis.utils import get_rounded_radial_coord, hamming_rect
 
 logger = logging.getLogger(__name__)
 
-if cuda.is_available():
+if CUDA_AVAILABLE:
     import gc
 
     import cupy as cp
