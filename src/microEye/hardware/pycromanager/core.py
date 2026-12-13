@@ -52,7 +52,10 @@ class CoreWorker(threading.Thread):
         return self.__initialized
 
     def run(self):
+        self.core = None
         for attempt in range(MAX_RECONNECT_ATTEMPTS):
+            if not self.running:
+                return
             try:
                 self.core = Core(
                     timeout=self.timeout,
@@ -75,7 +78,10 @@ class CoreWorker(threading.Thread):
             self.running = False
 
         while self.running:
-            cmd, args, kwargs, result_queue = self.cmd_queue.get()
+            job = self.cmd_queue.get()
+            if job is None:
+                break
+            cmd, args, kwargs, result_queue = job
             try:
                 result = getattr(self.core, cmd)(*args, **kwargs)
                 result_queue.put(result)
@@ -90,8 +96,9 @@ class CoreWorker(threading.Thread):
 
     def stop(self):
         self.running = False
+        self.cmd_queue.put(None)
 
-    def wait_for_initialization(self, timeout: int = 6000) -> bool:
+    def wait_for_initialization(self, timeout: int = DEFAULT_TIMEOUT) -> bool:
         '''
         Wait for the core worker to initialize.
 
@@ -106,11 +113,11 @@ class CoreWorker(threading.Thread):
             True if the core worker is initialized, False if the timeout is reached.
         '''
         start_time = time.monotonic()
-        while not self.initialized:
+        while self.is_alive() and not self.initialized:
             if time.monotonic() - start_time > timeout:
                 return False
             time.sleep(0.1)
-        return True
+        return self.initialized
 
     def send_command(self, cmd: str, wait_res: bool, *args, **kwargs) -> Any:
         '''
@@ -163,73 +170,81 @@ class CoreWorker(threading.Thread):
 # @add_timeout_to_all_methods
 class PycroCore:
     _instances: dict[int, 'PycroCore'] = {}
+    _instances_lock = threading.Lock()
 
-    def __new__(cls, *args, **kwargs):
-        port = kwargs.get('port', DEFAULT_BRIDGE_PORT)
-        # If the single instance doesn't exist, create a new one
-        if not cls._instances.get(port):
-            cls._instances[port] = super().__new__(cls)
-        # Return the single instance
-        return cls._instances.get(port)
+    def __new__(cls, *, port=DEFAULT_BRIDGE_PORT):
+        with cls._instances_lock:
+            if port not in cls._instances:
+                core = super().__new__(cls)
+                core._initialize(port)
+                cls._instances[port] = core
+            return cls._instances[port]
 
     @classmethod
     def instance(cls, port: int = DEFAULT_BRIDGE_PORT) -> 'PycroCore':
-        if cls._instances.get(port) is None:
-            return PycroCore(port=port)
-
-        return cls._instances.get(port)
+        core = cls._instances.get(port)
+        return core if core is not None else cls(port=port)
 
     @classmethod
     def get_camera_list(cls) -> list[dict]:
         cams = []
 
-        for idx, (port, instance) in enumerate(cls._instances.items()):
-            cams.append(
-                {
-                    'Camera ID': instance.get_camera_device(),
-                    'Device ID': f'{port}-{idx}',
-                    'Sensor ID': 'NA',
-                    'Status': 'NA',
-                    'InUse': 0,
-                    'Model': 'PycroCamera',
-                    'Serial': 'NA',
-                    'Driver': 'PycroCore',
-                    'Name': instance.get_device_name(instance.get_camera_device()),
-                    'Port': port
-                }
-            )
+        for idx, (port, instance) in enumerate(cls._instances.copy().items()):
+            try:
+                label = instance.get_camera_device()
+                if label:
+                    cams.append(
+                        {
+                            'Camera ID': label,
+                            'Device ID': f'{port}-{idx}',
+                            'Sensor ID': 'NA',
+                            'Status': 'NA',
+                            'InUse': 0,
+                            'Model': 'PycroCamera',
+                            'Serial': 'NA',
+                            'Driver': 'PycroCore',
+                            'Name': instance.get_device_name(label),
+                            'Port': port,
+                        }
+                    )
+            except Exception as error:
+                logger.warning('Camera discovery on bridge %s failed: %s', port, error)
 
         return cams
 
-    def __init__(self, **kwargs):
-        self.port = kwargs.get('port', DEFAULT_BRIDGE_PORT)
+    def _initialize(self, port):
+        self.port = port
         self._core_worker: Optional[CoreWorker] = None
-        self.start()
-
-        if not self.is_connected():
-            raise ConnectionError('Failed to connect to Micro-Manager')
-
-        self._LOADED_DEVICES = {}
-
-        for type in DeviceType:
-            for label in self.get_loaded_devices():
-                if type == self.get_device_type(label):
-                    self._LOADED_DEVICES[type] = label
-        # print(self._LOADED_DEVICES)
+        try:
+            self.start()
+            self._LOADED_DEVICES = {
+                self.get_device_type(label): label for label in self.get_loaded_devices()
+            }
+        except Exception:
+            if self._core_worker is not None:
+                self._core_worker.stop()
+            raise
 
     def start(self):
         if self.is_connected():
             return
 
-        self._core_worker = CoreWorker(self.port)
-        self._core_worker.start()
-
-        self._core_worker.wait_for_initialization()
+        worker = CoreWorker(self.port)
+        worker.start()
+        if not worker.wait_for_initialization():
+            worker.stop()
+            raise ConnectionError(
+                f'Could not connect to Micro-Manager on TCP {self.port}'
+            )
+        self._core_worker = worker
 
     def close(self):
-        self._core_worker.stop()
-        self._core_worker = None
-        del PycroCore._instances[self.port]
+        with self._instances_lock:
+            if self._core_worker is not None:
+                self._core_worker.stop()
+                self._core_worker = None
+            if self._instances.get(self.port) is self:
+                del self._instances[self.port]
 
     def reconnect(self):
         logger.info('Attempting to reconnect...')

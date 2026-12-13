@@ -140,17 +140,15 @@ class Dummy_Panel(Camera_Panel):
                 self._temps.put(self.cam.get_temperature())
                 self.acq_job.frames_captured += 1
 
-                diff = (
-                    int(self._cam.exposure * 1000)
-                    - (time.perf_counter_ns() - cycle_time) // 1000
-                )
-                if diff > 0:
-                    QtCore.QThread.usleep(diff)
-                else:
-                    QtCore.QThread.usleep(100)  # sleep 100us
-
+                interval = self._cam.exposure / 1000  # milliseconds to seconds
+                fps = self._cam.frame_rate
+                if fps > 0 and (self.acq_job.frames > 1 or self.mini):
+                    interval = max(interval, 1 / fps)
+                elapsed = (time.perf_counter_ns() - cycle_time) / 1e9
+                if self.acq_job.c_event.wait(max(0.0001, interval - elapsed)):
+                    break
                 if self.acq_job.stop_threads:
-                    break  # in case stop threads is initiated
+                    break
 
             self.acq_job.stop_threads = True
             logging.getLogger(__name__).debug('Stop')

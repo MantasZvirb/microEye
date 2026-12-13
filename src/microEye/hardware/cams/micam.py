@@ -191,6 +191,7 @@ class DummyParams(Enum):
     STOP = 'Acquisition.Stop'
     LOAD = 'Acquisition Settings.Load Config'
     SAVE = 'Acquisition Settings.Save Config'
+    FRAMERATE = 'Acquisition Settings.Frame Rate'
     GAIN = 'Acquisition Settings.Gain'
     OFFSET = 'Acquisition Settings.Offset'
     HEIGHT = 'Acquisition Settings.Height'
@@ -273,6 +274,7 @@ class miDummy(miCamera):
         self.exposure_unit = kwargs.get('exposure_unit', 'ms')
         self.exposure_increment = 1.0
         self.exposure_range = kwargs.get('exposure_range', [0.05, 5000])
+        self.frame_rate = 0.0
         self.bytes_per_pixel = 2
 
         self._height = kwargs.get('height', 512)
@@ -884,6 +886,15 @@ class miDummy(miCamera):
         }
 
     def property_tree(self):
+        FRAME_RATE = {
+            'name': str(DummyParams.FRAMERATE),
+            'type': 'float',
+            'value': self.frame_rate,
+            'limits': [0, 1000],
+            'step': 1,
+            'suffix': ' fps',
+            'tip': 'Zero uses the exposure-limited frame rate.',
+        }
         HEIGHT = {
             'name': str(DummyParams.HEIGHT),
             'type': 'int',
@@ -1128,6 +1139,7 @@ class miDummy(miCamera):
         }
 
         return [
+            FRAME_RATE,
             HEIGHT,
             WIDTH,
             BINNING_HORIZONTAL,
@@ -1159,7 +1171,9 @@ class miDummy(miCamera):
         except ValueError:
             return
 
-        if param_name == DummyParams.HEIGHT:
+        if param_name == DummyParams.FRAMERATE:
+            self.frame_rate = param_value
+        elif param_name == DummyParams.HEIGHT:
             self.height = param_value
         elif param_name == DummyParams.WIDTH:
             self.width = param_value

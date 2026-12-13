@@ -157,7 +157,7 @@ class LaserRelay:
         if not self.isOpen():
             self.__port.setPortName(value)
 
-    def sendConfig(self, config: str = None):
+    def sendConfig(self, config: str = None) -> bool:
         '''
         Send the RelayBox configuration command.
 
@@ -166,10 +166,7 @@ class LaserRelay:
         config : str, optional
             The configuration to send. If None, the current configuration will be sent.
 
-        Raises
-        ------
-        Exception
-            If there is an error sending the configuration.
+        Returns True when the command is written to the serial port.
         '''
         try:
             if not self.isOpen():
@@ -181,12 +178,19 @@ class LaserRelay:
                     + f'HOLD{self.hold()}\r'
                 )
 
-            self.__port.write(config.encode('utf-8'))
-            self.__port.flush()  # now, not when the event loop runs again
+            data = config.encode('utf-8')
+            if self.__port.write(data) != len(data):
+                raise OSError(self.__port.errorString())
+            self.__port.flush()
+            while self.__port.bytesToWrite():
+                if not self.__port.waitForBytesWritten(250):
+                    raise OSError(self.__port.errorString())
             self.__last = config
             logger.info(str(self.__port.readAll(), encoding='utf-8'))
+            return True
         except Exception as e:
             logger.error('Failed Laser Relay Send Config.', exc_info=e)
+            return False
 
 
 class RelayParams(Enum):

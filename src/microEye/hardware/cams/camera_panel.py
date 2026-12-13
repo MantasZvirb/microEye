@@ -3,7 +3,7 @@ import os
 import re
 import threading
 import traceback
-from queue import Queue
+from queue import Empty, Queue
 from typing import Optional, Union
 
 import numpy as np
@@ -103,6 +103,8 @@ class Camera_Panel(QtWidgets.QGroupBox):
         self._directory = os.path.join(home, 'Desktop')  # save directory
         self._save_path = ''  # save path
         self._save_prefix = ''
+        self.inline_preview = False
+        self._starting_preview = False
 
         # acquisition job info class
         self.acq_job = None
@@ -896,7 +898,12 @@ class Camera_Panel(QtWidgets.QGroupBox):
         return self.camera_options.get_json()
 
     def getAcquisitionJob(self, **kwargs) -> AcquisitionJob:
-        save = kwargs.get('save', self.camera_options.isSaveData)
+        save = not self._starting_preview and kwargs.get(
+            'save', self.camera_options.isSaveData
+        )
+        frames = kwargs.get(
+            'frames', self.camera_options.get_param_value(CamParams.FRAMES)
+        )
         if save and not self._save_prefix:  # a z-stack stays in one folder
             self.update_name(now=True)
         self._save_path = os.path.join(
@@ -911,11 +918,10 @@ class Camera_Panel(QtWidgets.QGroupBox):
             'exposure': self.getExposure(),
             'bytes_per_pixel': self._cam.bytes_per_pixel,
             # Acquisition
-            'frames': kwargs.get(
-                'frames', self.camera_options.get_param_value(CamParams.FRAMES)
-            ),
+            'frames': 1_000_000 if self._starting_preview else frames,
             'prefix': self._save_prefix,
             'save': save,
+            'inline_preview': self.inline_preview,
             'is_dark_cal': self.camera_options.isDarkCalibration,
 
             'rois': self.camera_options.get_export_rois(),
@@ -990,6 +996,14 @@ class Camera_Panel(QtWidgets.QGroupBox):
 
         # start both capture and display workers
         self.start_all_workers()
+
+    def start_live_preview(self):
+        '''Use the camera's free-run setup for a live view without saving frames.'''
+        self._starting_preview = True
+        try:
+            self.start_free_run()
+        finally:
+            self._starting_preview = False
 
     def stop(self):
         if self.acq_job is not None:
@@ -1308,12 +1322,18 @@ def cam_display(params: AcquisitionJob, camp: Camera_Panel, **kwargs):
                             )
                         else:
                             params.save_queue.put(params.frame.image)
+                    elif params.inline_preview:
+                        try:
+                            params.temp_queue.get_nowait()
+                        except Empty:
+                            pass
 
                     if camp.camera_options.isPreview:
                         if camp.camera_options.isLineProfiler:
                             camp.lineProfiler.imageUpdate.emit(params.frame._image)
 
-                        update_histogram_and_display(params, camp)
+                        if not params.inline_preview:
+                            update_histogram_and_display(params, camp)
 
             QtCore.QThread.usleep(100)
             # Flag that ends the loop

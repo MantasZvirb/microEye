@@ -350,10 +350,9 @@ class AbstractStage(ABC):
 
     # disconnect signals and serial port on deletion
     def __del__(self):
-        if self.serial is not None and isinstance(
-            self.serial, QtSerialPort.QSerialPort
-        ):
-            self.serial.readyRead.disconnect()
+        serial = getattr(self, 'serial', None)
+        if QtSerialPort is not None and isinstance(serial, QtSerialPort.QSerialPort):
+            serial.readyRead.disconnect()
 
         self.signals = None
 

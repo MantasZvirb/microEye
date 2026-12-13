@@ -43,9 +43,9 @@ def getArgs():
     )
     parser.add_argument(
         '--module',
-        help='The module to launch [mieye|viewer], '
+        help='The module to launch [mieye|viewer|quick-controls], '
         + 'If not specified, launcher is executed.',
-        choices=['mieye', 'viewer'],
+        choices=['mieye', 'viewer', 'quick-controls'],
     )
     parser.add_argument(
         '--QT_API',

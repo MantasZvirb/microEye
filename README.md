@@ -267,13 +267,13 @@ This toolkit is compatible with the [hardware](#hardware) used in our microscope
 1. **Open a terminal and execute microEye:** :partying_face:
 
    ```powershell
-   usage: microEye.exe [-h] [--module {mieye,viewer}] [--QT_API {PySide6,PyQt6,PyQt5}] [--theme {None,qdarktheme,qdarkstyle,...}]
+   usage: microEye.exe [-h] [--module {mieye,viewer,quick-controls}] [--QT_API {PySide6,PyQt6,PyQt5}] [--theme {None,qdarktheme,qdarkstyle,...}]
                     [--log-level {CRITICAL,ERROR,WARNING,INFO,DEBUG}] [--no-log-file] [--no-log-console]
 
    options:
      -h, --help            show this help message and exit
-     --module {mieye,viewer}
-                           The module to launch [mieye|viewer], If not specified, launcher is executed.
+     --module {mieye,viewer,quick-controls}
+                           Select a module. Omit this option to open the launcher.
      --QT_API {PySide6,PyQt6,PyQt5}
                            Select QT API [PySide6|PyQT6|PyQt5], If not specified, the environment variable QT_API is used.
      --theme {None,qdarktheme,qdarkstyle,...}
@@ -315,7 +315,7 @@ If you encounter any issues during the installation process, please check the fo
 
 ## microEye Launcher
 
-The microEye Launcher allows you to launch either the `miEye Module` or the `Viewer Module`, and provides options to select the Qt API and theme for the application.
+The microEye Launcher opens the `miEye Module`, `Viewer Module`, or `Quick Controls` and provides options to select the Qt API and theme.
 
 ![Launcher Screenshot](https://github.com/samhitech/microEye/assets/89871015/385cc3d6-e3b8-44a4-a288-2471b6b34f7f)
 
@@ -325,10 +325,21 @@ Upon running the launcher, you will be presented with the following interface:
 
 - **miEye Module**: Launches the miEye module for microscope control and acquisition.
 - **Viewer Module**: Launches the viewer module for image/data anlysis and visualization.
+- **Quick Controls** opens a camera selector with a Dummy camera, an XY piezo panel for Micro-Manager, and MatchBox laser and RelayBox shutter controls.
 - **QT API (dropdown)**: Select the `Qt API` to use. Options are `PySide6`, `PyQt6`, or `PyQt5`.
 - **Theme (dropdown)**: Select the `theme` for the application. Options are `None` (default), `qdarktheme`, or `qdarkstyle`.
 
-To launch a module, simply click on the respective button (`miEye Module` or `Viewer Module`). If you wish to change the `Qt API` or `theme`, select the desired option from the dropdown menus before launching.
+Select the Qt API or theme before clicking a module button.
+
+In **Quick Controls**, select a camera and click **Connect** to see a live image. Adjust **Exposure** and **Camera FPS** above the preview. Cameras without a frame-rate setting offer **Preview FPS** for the display refresh rate. The selector prefers the camera saved in `config.json` when it is available. **Refresh** also discovers cameras on the configured Micro-Manager bridge ports. The repository config selects the **Dummy camera**, which works without a bridge.
+
+Use the **XY Piezo** panel beside the preview to connect to the configured Micro-Manager stage, read position, and jog in micrometers. The repository config uses stage label `XY` on TCP port `4827`.
+
+Use **Laser Settings** to configure the RelayBox and assign a MatchBox device or combiner line to each of the **488 nm**, **520 nm**, and **638 nm** rows. The reported wavelength must match the row before its buttons become active. Set the power or current for each row, or use the existing power setting on a single MatchBox. Each connected row has its own **Laser On/Off** and **Shutter On/Off** buttons. The shutter status reports when a command was sent to the RelayBox.
+
+To prefill these rows from `config.json`, put the laser settings in `QuickControls.Lasers` under the wavelength keys `488`, `520`, and `638`. Each configured entry accepts `port`, `baudrate`, and `class`, with optional `channel`, `setpoint`, and `use_existing_power` fields. `class` is `SingleMatchBox` or `CombinerLaserWidget`.
+
+Open the same window directly with `microEye --module quick-controls`.
 
 ## Modules
 

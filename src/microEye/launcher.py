@@ -52,9 +52,11 @@ def main():
     # faulthandler.enable()
 
     gui_class = None
-    name = {'mieye': 'miEye_module', 'viewer': 'multi_viewer'}.get(
-        module_name, 'microLauncher'
-    )
+    name = {
+        'mieye': 'miEye_module',
+        'viewer': 'multi_viewer',
+        'quick-controls': 'Quick Controls',
+    }.get(module_name, 'microLauncher')
 
     splash(name)
 
@@ -70,6 +72,10 @@ def main():
         from microEye.analysis.multi_viewer import multi_viewer
 
         gui_class = multi_viewer
+    elif module_name == 'quick-controls':
+        from microEye.hardware.quick_controls import QuickControls
+
+        gui_class = QuickControls
     else:
         Console().print(
             '[bold #dcdcaa]For help:\n>>>[/bold #dcdcaa] '

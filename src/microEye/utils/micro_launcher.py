@@ -128,6 +128,13 @@ class microLauncher(QtWidgets.QMainWindow):
         self.button2.setIconSize(QtCore.QSize(width, height))
         self.button2.clicked.connect(lambda: self.launch_module('viewer'))
 
+        self.quick_controls_button = QtWidgets.QPushButton('Quick Controls')
+        self.quick_controls_button.setMinimumSize(width, height)
+        self.quick_controls_button.setSizePolicy(self.button2.sizePolicy())
+        self.quick_controls_button.clicked.connect(
+            lambda: self.launch_module('quick-controls')
+        )
+
         # Create comboboxes
         self.qt_api_combobox = QtWidgets.QComboBox()
         self.populate_combobox(self.qt_api_combobox, ['PySide6', 'PyQt5', 'PyQt6'])
@@ -153,6 +160,7 @@ class microLauncher(QtWidgets.QMainWindow):
         self.buttons_layout = QtWidgets.QHBoxLayout()
         self.buttons_layout.addWidget(self.button1)
         self.buttons_layout.addWidget(self.button2)
+        self.buttons_layout.addWidget(self.quick_controls_button)
 
         # layout for logger options
         self.logger_layout = QtWidgets.QHBoxLayout()

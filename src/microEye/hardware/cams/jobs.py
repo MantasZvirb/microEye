@@ -188,6 +188,7 @@ class AcquisitionJob:
         self.name: str = kwargs.get('name', 'Camera')
         self.prefix: str = kwargs.get('prefix', '')
         self.save: bool = kwargs.get('save', False)
+        self.inline_preview: bool = kwargs.get('inline_preview', False)
         '''cross-thread attribute (use lock)'''
         self.zarr: bool = kwargs.get('Zarr', False)
         self.rois: list[list[int]] = kwargs.get('rois', [])
