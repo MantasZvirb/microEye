@@ -331,13 +331,21 @@ Upon running the launcher, you will be presented with the following interface:
 
 Select the Qt API or theme before clicking a module button.
 
-In **Quick Controls**, select a camera and click **Connect** to see a live image. Adjust **Exposure** and **Camera FPS** above the preview. Cameras without a frame-rate setting offer **Preview FPS** for the display refresh rate. The selector prefers the camera saved in `config.json` when it is available. **Refresh** also discovers cameras on the configured Micro-Manager bridge ports. The repository config selects the **Dummy camera**, which works without a bridge.
+#### Quick Controls
+
+Quick Controls reads `config.json` from the working directory at startup. Use **Load Config...** to choose another microEye JSON file after disconnecting the camera and lasers. This replaces the camera, laser and RelayBox settings for the session and leaves the XY stage and files unchanged. **Config Details** shows the values in the loaded file, including offline cameras and saved laser presets. Loading a file never applies a preset, enables a laser or opens a shutter.
+
+Select a camera and click **Connect** to see a live image. The selector prefers available acquisition cameras in `Cameras` over saved IR cameras. Unavailable entries are disabled. **Refresh** checks the saved Micro-Manager camera ports and `Pycromanager.core_instances`. The repository config selects the **Dummy camera**, which works without a bridge.
+
+Adjust **Exposure** and **Camera FPS** above the preview. Cameras without a frame-rate setting offer **Preview FPS** for the display refresh rate. Optional `exposure_ms` and `fps` fields on a `Cameras` entry set these controls when you connect that camera.
 
 Use the **XY Piezo** panel beside the preview to connect to the configured Micro-Manager stage, read position, and jog in micrometers. The repository config uses stage label `XY` on TCP port `4827`.
 
 Use **Laser Settings** to configure the RelayBox and assign a MatchBox device or combiner line to each of the **488 nm**, **520 nm**, and **638 nm** rows. The reported wavelength must match the row before its buttons become active. Set the power or current for each row, or use the existing power setting on a single MatchBox. Each connected row has its own **Laser On/Off** and **Shutter On/Off** buttons. The shutter status reports when a command was sent to the RelayBox.
 
-To prefill these rows from `config.json`, put the laser settings in `QuickControls.Lasers` under the wavelength keys `488`, `520`, and `638`. Each configured entry accepts `port`, `baudrate`, and `class`, with optional `channel`, `setpoint`, and `use_existing_power` fields. `class` is `SingleMatchBox` or `CombinerLaserWidget`.
+**Laser Settings** reads `port`, `baudrate`, `alex` and `hold` (0–1000 ms) from `LaserRelay`. Entries in `Lasers` with a `wavelength` in nm fill the corresponding row. Entries without one fill the remaining rows in order. Check the assignments before connecting, particularly when loading files saved by the miEye module, which saves only the device class, port and baud rate for each laser.
+
+To override a row, put its complete settings in `QuickControls.Lasers` under the wavelength key `488`, `520` or `638`. Each entry accepts `port`, `baudrate` and `class`. For `SingleMatchBox`, use a `setpoint` in mW or set `use_existing_power` to `true`. For `CombinerLaserWidget`, specify the `channel` (1–4) and a whole-number `setpoint` in mA. Choose missing lines and setpoints in **Laser Settings**. The repository config has an empty `Lasers` list.
 
 Open the same window directly with `microEye --module quick-controls`.
 

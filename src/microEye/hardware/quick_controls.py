@@ -1,6 +1,4 @@
-import json
 import logging
-from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
 
@@ -13,16 +11,23 @@ from microEye.hardware.lasers.io_matchbox import io_combiner
 from microEye.hardware.lasers.io_single_laser import io_single_laser
 from microEye.hardware.lasers.laser_relay import LaserRelay
 from microEye.hardware.pycromanager.core import DEFAULT_BRIDGE_PORT, PycroCore
+from microEye.hardware.quick_config import (
+    DEVICE_SECTIONS,
+    LASER_WAVELENGTHS_NM,
+    LaserSettings,
+    QuickConfig,
+    load_quick_config,
+    validate_laser_ports,
+)
 from microEye.hardware.stages.pycromanager.core import PycroStageXY
 from microEye.hardware.stages.stage import Axis
-from microEye.qt import QtCore, QtSerialPort, QtWidgets, Signal
+from microEye.qt import QtCore, QtSerialPort, QtWidgets, Signal, getOpenFileName
 from microEye.utils.display import DisplayManager
 from microEye.utils.start_gui import StartGUI
 from microEye.utils.thread_worker import QThreadWorker
 
 logger = logging.getLogger(__name__)
 
-LASER_WAVELENGTHS_NM = (488, 520, 638)
 EXPOSURE_TO_MS = {'s': 1000, 'ms': 1, 'us': 0.001, 'µs': 0.001, 'ns': 0.000001}
 DEFAULT_PREVIEW_FPS = 20
 
@@ -58,15 +63,7 @@ class CameraControls(QtWidgets.QGroupBox):
 
     def __init__(self, saved_cameras, bridge_ports):
         super().__init__('Camera')
-        self.saved_cameras = sorted(saved_cameras, key=lambda cam: cam.get('IR', False))
-        self.default_bridge_port = next(iter(bridge_ports), DEFAULT_BRIDGE_PORT)
-        camera_ports = [
-            self.camera_key(cam)[1] for cam in self.saved_cameras
-            if cam.get('Driver') == 'PycroCore'
-        ]
-        self.bridge_ports = tuple(dict.fromkeys([*camera_ports, *bridge_ports]))
         self.bridge_worker = None
-        self.preferred_camera = None
         self.camera_list = CameraList(self)
         self.camera_list.hide()
         self.camera = None
@@ -121,8 +118,7 @@ class CameraControls(QtWidgets.QGroupBox):
         layout.addWidget(self.settings, 3, 3)
         layout.addWidget(self.status, 4, 0, 1, 4)
         layout.setRowStretch(2, 1)
-        self.populate_cameras()
-        self.update_buttons()
+        self.apply_config(saved_cameras, bridge_ports)
 
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.update_buttons)
@@ -130,19 +126,39 @@ class CameraControls(QtWidgets.QGroupBox):
         self.preview_timer = QtCore.QTimer(self)
         self.preview_timer.timeout.connect(self.update_preview)
         self.preview_timer.start(round(1000 / DEFAULT_PREVIEW_FPS))
+
+    def apply_config(self, saved_cameras, bridge_ports):
+        self.saved_cameras = sorted(saved_cameras, key=lambda cam: cam.get('IR', False))
+        self.preferred_camera = None
+        bridge_ports = bridge_ports or (DEFAULT_BRIDGE_PORT,)
+        self.default_bridge_port = bridge_ports[0]
+        camera_ports = [
+            self.camera_key(cam)[1] for cam in self.saved_cameras
+            if cam.get('Driver') == 'PycroCore'
+        ]
+        self.bridge_ports = tuple(dict.fromkeys([*camera_ports, *bridge_ports]))
+        self.saved_by_key = {}
+        for cam in self.saved_cameras:
+            self.saved_by_key.setdefault(self.camera_key(cam), cam)
+        self.preview_fps = DEFAULT_PREVIEW_FPS
+        self.status.setText('Connect a camera to preview')
+        self.populate_cameras()
         if camera_ports:
-            QtCore.QTimer.singleShot(0, self.refresh_cameras)
+            self.scan_bridges()
+        self.update_buttons()
 
     def camera_key(self, camera):
         if camera is None:
             return None
         driver = camera.get('Driver')
+        if driver == 'miDummy':
+            return (driver,)
         if driver == 'PycroCore':
             port = int(camera.get('Port') or self.default_bridge_port)
             return driver, port, camera.get('Camera ID')
         serial = camera.get('Serial')
         if serial and str(serial).upper() not in ('NA', 'N/A'):
-            return driver, serial
+            return driver, str(serial)
         return driver, camera.get('Camera ID'), camera.get('Device ID')
 
     def remember_camera(self, index):
@@ -155,15 +171,27 @@ class CameraControls(QtWidgets.QGroupBox):
             self.camera_list.cam_list, key=lambda cam: cam['Driver'] != 'miDummy'
         ):
             if not info['InUse']:
+                key = self.camera_key(info)
                 name = 'Dummy camera' if info['Driver'] == 'miDummy' else (
                     f"{info['Model']} ({info['Driver']}, {info['Camera ID']})"
                 )
                 if info['Driver'] == 'PycroCore':
                     name = f"{info['Camera ID']} (Micro-Manager TCP {info['Port']})"
-                choices[self.camera_key(info)] = self.selection.count()
+                if self.saved_by_key.get(key, {}).get('IR'):
+                    name += ' [IR]'
+                choices[key] = self.selection.count()
                 self.selection.addItem(name, info)
-        preferred = [self.preferred_camera]
-        preferred.extend(self.camera_key(cam) for cam in self.saved_cameras)
+        # A file describes the saved hardware, not what is safe to open now.
+        # Keep missing cameras visible, but only pass discovery records to drivers.
+        for key, cam in self.saved_by_key.items():
+            if key not in choices:
+                label = cam.get('Camera ID') or cam.get('Model') or cam.get('Serial')
+                self.selection.addItem(
+                    f"{label or cam['Driver']} ({cam['Driver']}) - unavailable"
+                )
+                item = self.selection.model().item(self.selection.count() - 1)
+                item.setEnabled(False)
+        preferred = [self.preferred_camera, *self.saved_by_key]
         first_match = next((choices[key] for key in preferred if key in choices), 0)
         self.selection.setCurrentIndex(first_match if choices else -1)
 
@@ -172,6 +200,10 @@ class CameraControls(QtWidgets.QGroupBox):
             return
         self.camera_list.refresh_list()
         self.populate_cameras()
+        self.scan_bridges()
+        self.update_buttons()
+
+    def scan_bridges(self):
         if self.bridge_ports and self.bridge_worker is None:
             self.status.setText('Checking saved Micro-Manager ports…')
             self.bridge_worker = QThreadWorker(
@@ -179,7 +211,6 @@ class CameraControls(QtWidgets.QGroupBox):
             )
             self.bridge_worker.signals.result.connect(self.camera_bridges_ready)
             QtCore.QThreadPool.globalInstance().start(self.bridge_worker)
-        self.update_buttons()
 
     def connect_camera_bridges(self):
         unavailable = []
@@ -268,7 +299,9 @@ class CameraControls(QtWidgets.QGroupBox):
 
     def update_timing_controls(self, force=False):
         connected = self.camera is not None and not self.disconnecting
-        self.exposure.setEnabled(connected and self.parameter_editable(self.exposure_param))
+        self.exposure.setEnabled(
+            connected and self.parameter_editable(self.exposure_param)
+        )
         can_enable_fps = self.parameter_editable(self.fps_enable_param) and (
             not self.fps_enable_param.value()
         )
@@ -301,7 +334,10 @@ class CameraControls(QtWidgets.QGroupBox):
             self.preview_fps = value
             self.preview_timer.setInterval(round(1000 / value))
             return
-        if self.parameter_editable(self.fps_enable_param) and not self.fps_enable_param.value():
+        if (
+            self.parameter_editable(self.fps_enable_param)
+            and not self.fps_enable_param.value()
+        ):
             self.fps_enable_param.setValue(True)
         if self.parameter_editable(self.fps_param):
             self.fps_param.setValue(value)
@@ -321,7 +357,7 @@ class CameraControls(QtWidgets.QGroupBox):
         self.refresh.setEnabled(not connected and self.bridge_worker is None)
         self.connection.setText('Disconnect' if connected else 'Connect')
         self.connection.setEnabled(
-            not self.disconnecting and (connected or self.selection.count() > 0)
+            not self.disconnecting and (connected or self.selection.currentIndex() >= 0)
         )
         self.snap.setEnabled(connected and not busy)
         self.settings.setEnabled(connected and not self.disconnecting)
@@ -352,6 +388,10 @@ class CameraControls(QtWidgets.QGroupBox):
             self.camera.setWindowTitle(self.camera.title())
             self.camera.inline_preview = True
             self.bind_camera_timing()
+            saved = self.saved_by_key.get(self.camera_key(info), {})
+            for key, field in (('exposure_ms', self.exposure), ('fps', self.fps)):
+                if key in saved and field.isEnabled():
+                    field.setValue(saved[key])
             self.status.setText('Connected')
             self.toggle_preview()
         self.update_buttons()
@@ -572,16 +612,6 @@ class XYStageControls(QtWidgets.QGroupBox):
         self.update_buttons()
 
 
-@dataclass
-class LaserSettings:
-    port: str = ''
-    baud: int = 115200
-    combiner: bool = False
-    channel: int = 0
-    setpoint: float = 0
-    use_existing_power: bool = False
-
-
 class LaserRow:
     def __init__(self, wavelength, settings):
         self.wavelength = wavelength
@@ -628,6 +658,11 @@ class LaserRow:
         )
         if not connected:
             status = 'Disconnected' if self.settings.port else 'Unconfigured'
+            if (
+                self.settings.port and self.settings.combiner
+                and not self.settings.channel
+            ):
+                status = 'Select a line'
         elif self.enabled is False and not self.can_enable:
             status = 'Setpoint required'
         else:
@@ -640,12 +675,9 @@ class LaserRow:
 
 
 class LaserControls(QtWidgets.QGroupBox):
-    def __init__(self, config):
+    def __init__(self, config: QuickConfig):
         super().__init__('Lasers')
-        relay_config = config.get('LaserRelay', {})
         self.relay = LaserRelay()
-        self.relay_port = relay_config.get('port', '')
-        self.relay_baud = relay_config.get('baudrate', 115200)
         self.devices = {}
 
         self.settings = QtWidgets.QPushButton('Laser Settings', clicked=self.configure)
@@ -659,22 +691,8 @@ class LaserControls(QtWidgets.QGroupBox):
         layout.addWidget(self.settings, 0, 0, 1, 2)
         layout.addWidget(self.connection, 0, 2, 1, 2)
         self.rows = []
-        saved = config.get('Lasers', [])
-        saved_by_wavelength = config.get('QuickControls', {}).get('Lasers')
         for number, wavelength in enumerate(LASER_WAVELENGTHS_NM, 1):
-            if isinstance(saved_by_wavelength, dict):
-                device = saved_by_wavelength.get(str(wavelength), {})
-            else:
-                device = saved[number - 1] if number <= len(saved) else {}
-            settings = LaserSettings(
-                port=device.get('port', ''),
-                baud=device.get('baudrate', 115200),
-                combiner=device.get('class') == 'CombinerLaserWidget',
-                channel=device.get('channel', 0),
-                setpoint=device.get('setpoint', 0),
-                use_existing_power=device.get('use_existing_power', False),
-            )
-            row = LaserRow(wavelength, settings)
+            row = LaserRow(wavelength, LaserSettings())
             row.laser_button.clicked.connect(
                 lambda checked=False, row=row: self.toggle_laser(row)
             )
@@ -687,6 +705,17 @@ class LaserControls(QtWidgets.QGroupBox):
             layout.addWidget(row.status, number, 3)
             self.rows.append(row)
         layout.addWidget(self.status, len(self.rows) + 1, 0, 1, 4)
+        self.apply_config(config)
+
+    def apply_config(self, config: QuickConfig):
+        self.relay_port = config.relay.port
+        self.relay_baud = config.relay.baud
+        self.relay.setALEX(config.relay.alex)
+        self.relay.setHold(config.relay.hold)
+        for row in self.rows:
+            row.reset()
+            row.settings = config.lasers.get(row.wavelength, LaserSettings())
+        self.status.setText('Disconnected')
         self.update_buttons()
 
     def configure(self):
@@ -696,10 +725,18 @@ class LaserControls(QtWidgets.QGroupBox):
         relay = QtWidgets.QFormLayout()
         relay_port = serial_port_picker(self.relay_port)
         relay_baud = baud_rate_picker(self.relay_baud)
-        relay_port.setEnabled(not self.devices)
-        relay_baud.setEnabled(not self.devices)
+        alex = QtWidgets.QCheckBox('Alternate F1 and F2')
+        alex.setChecked(self.relay.isALEX())
+        hold = QtWidgets.QSpinBox()
+        hold.setRange(0, 1000)
+        hold.setSuffix(' ms')
+        hold.setValue(self.relay.hold())
+        for widget in (relay_port, relay_baud, alex, hold):
+            widget.setEnabled(not self.devices)
         relay.addRow('RelayBox port', relay_port)
         relay.addRow('RelayBox baud rate', relay_baud)
+        relay.addRow('ALEX', alex)
+        relay.addRow('Trigger hold', hold)
         layout.addLayout(relay)
 
         grid = QtWidgets.QGridLayout()
@@ -720,8 +757,8 @@ class LaserControls(QtWidgets.QGroupBox):
             line.setCurrentIndex(settings.channel)
             power = QtWidgets.QDoubleSpinBox()
             power.setDecimals(0 if settings.combiner else 2)
-            power.setRange(-1, 100_000)
-            power.setSpecialValueText('Device power')
+            power.setRange(0 if settings.combiner else -1, 100_000)
+            power.setSpecialValueText('' if settings.combiner else 'Device power')
             power.setSuffix(' mA' if settings.combiner else ' mW')
             power.setValue(-1 if settings.use_existing_power else settings.setpoint)
 
@@ -740,9 +777,9 @@ class LaserControls(QtWidgets.QGroupBox):
                 line.setEnabled(bool(combiner))
                 power.setDecimals(0 if combiner else 2)
                 power.setSuffix(' mA' if combiner else ' mW')
+                power.setSpecialValueText('' if combiner else 'Device power')
                 power.setMinimum(0 if combiner else -1)
 
-            power.setMinimum(0 if settings.combiner else -1)
             model.currentIndexChanged.connect(update_editor)
 
             for column, widget in enumerate(
@@ -754,7 +791,7 @@ class LaserControls(QtWidgets.QGroupBox):
         layout.addLayout(grid)
         note = QtWidgets.QLabel(
             'Use the same port for lines on one combiner. '
-            'Choose Device power to keep the current power setting on a single MatchBox.'
+            'Choose Device power to keep the power setting on a single MatchBox.'
         )
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -762,10 +799,13 @@ class LaserControls(QtWidgets.QGroupBox):
         if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
             self.relay_port = relay_port.currentText().strip()
             self.relay_baud = relay_baud.value()
+            self.relay.setALEX(alex.isChecked())
+            self.relay.setHold(hold.value())
             for row, (model, port, baud, line, power) in zip(self.rows, editors):
                 row.settings = LaserSettings(
-                    port.currentText().strip(), baud.value(), bool(model.currentIndex()),
-                    line.currentIndex(), max(0, power.value()), power.value() < 0,
+                    port.currentText().strip(), baud.value(),
+                    bool(model.currentIndex()), line.currentIndex(),
+                    max(0, power.value()), power.value() < 0,
                 )
             self.update_buttons()
         dialog.deleteLater()
@@ -795,22 +835,10 @@ class LaserControls(QtWidgets.QGroupBox):
         self.update_buttons()
 
     def connect_devices(self, rows):
-        ports = {}
-        channels = set()
-        for row in rows:
-            settings = row.settings
-            port = settings.port.casefold()
-            channel = settings.channel if settings.combiner else 0
-            shared_config = (settings.combiner, settings.baud)
-            if port == self.relay_port.casefold():
-                raise ValueError('The RelayBox and laser devices need different ports.')
-            if settings.combiner and not 1 <= channel <= 4:
-                raise ValueError(f'Select a combiner line for {row.name}.')
-            if ports.setdefault(port, shared_config) != shared_config:
-                raise ValueError('Use the same device type and baud rate on a shared port.')
-            if (port, channel) in channels:
-                raise ValueError('Each row needs a different device or combiner line.')
-            channels.add((port, channel))
+        validate_laser_ports(
+            {row.wavelength: row.settings for row in rows},
+            self.relay_port, require_channels=True,
+        )
 
         self.relay.setBaudRate(self.relay_baud)
         self.relay.setPortName(self.relay_port)
@@ -864,7 +892,7 @@ class LaserControls(QtWidgets.QGroupBox):
             f"L{row.wavelength}{'ON' if state else 'OFF'}"
             for row, state in zip(rows, states)
         )
-        sent = self.relay.sendConfig(f'{config}ALEXOFFHOLD0\r')
+        sent = self.relay.sendConfig(self.relay.getCommand(config))
         for row, state in zip(rows, states):
             row.shutter = state if sent else None
         return sent
@@ -947,40 +975,56 @@ class LaserControls(QtWidgets.QGroupBox):
 
 
 class QuickControls(QtWidgets.QMainWindow):
-    def __init__(self):
+    def __init__(self, config_path='config.json'):
         super().__init__()
         self.setWindowTitle('microEye Quick Controls')
         self._closing = False
-        try:
-            config = json.loads(Path('config.json').read_text(encoding='utf-8'))
-            if not isinstance(config, dict):
-                raise ValueError('Expected a JSON object in config.json.')
-        except FileNotFoundError:
-            config = {}
-        except (OSError, ValueError):
-            logger.exception('Could not load config.json')
-            config = {}
-        bridge_ports = tuple(
-            int(port)
-            for port in config.get('Pycromanager', {}).get('core_instances', [])
-        ) or (DEFAULT_BRIDGE_PORT,)
-        xy_config = next(
-            (
-                stage.get('config', {})
-                for stage in config.get('Stages', {}).values()
-                if stage.get('class_name') == PycroStageXY.NAME
-            ),
-            {},
+        self.config_path = Path(config_path).absolute()
+        self.config_status = QtWidgets.QLabel()
+        self.config_status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.config_status.setWordWrap(True)
+        self.load_button = QtWidgets.QPushButton(
+            'Load Config...', clicked=self.choose_config
         )
+        self.load_button.setToolTip(
+            'Load cameras, lasers and RelayBox settings while disconnected.'
+        )
+        self.details_button = QtWidgets.QPushButton(
+            'Config Details', clicked=self.show_config
+        )
+        self.details_button.setEnabled(False)
+        self.config = QuickConfig()
+        xy_config = {}
+        try:
+            config = load_quick_config(self.config_path)
+            xy_config = config.stage_config(PycroStageXY.NAME)
+        except FileNotFoundError:
+            self.config_status.setText(
+                f'{self.config_path.name} not found. Using defaults.'
+            )
+        except (OSError, ValueError) as error:
+            logger.warning('Could not load %s: %s', self.config_path, error)
+            self.config_status.setText(f'Using defaults. {error}')
+        else:
+            self.record_config(self.config_path, config)
 
-        self.camera = CameraControls(config.get('Cameras', []), bridge_ports)
+        self.camera = CameraControls(self.config.cameras, self.config.bridge_ports)
         self.camera.disconnected.connect(self.finish_close)
         self.camera.bridge_scan_finished.connect(self.finish_close)
-        self.piezo = XYStageControls(xy_config, bridge_ports[0], parent=self)
+        self.piezo = XYStageControls(
+            xy_config, self.camera.default_bridge_port, parent=self
+        )
         self.piezo.idle.connect(self.finish_close)
-        self.laser = LaserControls(config)
+        self.laser = LaserControls(self.config)
         panel = QtWidgets.QWidget()
-        layout = QtWidgets.QHBoxLayout(panel)
+        main = QtWidgets.QVBoxLayout(panel)
+        toolbar = QtWidgets.QHBoxLayout()
+        toolbar.addWidget(self.load_button)
+        toolbar.addWidget(self.details_button)
+        toolbar.addWidget(self.config_status, 1)
+        main.addLayout(toolbar)
+        layout = QtWidgets.QHBoxLayout()
+        main.addLayout(layout, 1)
         layout.addWidget(self.camera, 1)
         controls = QtWidgets.QVBoxLayout()
         controls.addWidget(self.piezo)
@@ -991,6 +1035,90 @@ class QuickControls(QtWidgets.QMainWindow):
         self.resize(1040, max(500, self.sizeHint().height()))
         self.show()
 
+    def record_config(self, path, config):
+        self.config_path = Path(path).absolute()
+        self.config = config
+        rows = sum(
+            bool(config.lasers[wl].port)
+            for wl in LASER_WAVELENGTHS_NM if wl in config.lasers
+        )
+        count = len(config.cameras)
+        cameras = '1 saved camera' if count == 1 else f'{count} saved cameras'
+        self.config_status.setText(
+            f'Loaded {self.config_path.name}  ·  {cameras}  ·  '
+            f'{rows}/{len(LASER_WAVELENGTHS_NM)} laser rows assigned'
+        )
+        self.config_status.setToolTip(str(self.config_path))
+        self.details_button.setEnabled(True)
+
+    def choose_config(self):
+        path, _ = getOpenFileName(
+            self, 'Load device configuration', str(self.config_path.parent),
+            'JSON configuration (*.json);;All files (*)',
+        )
+        if path:
+            try:
+                self.load_config(path)
+            except (OSError, ValueError, RuntimeError) as error:
+                QtWidgets.QMessageBox.warning(self, 'Could not load config', str(error))
+
+    def load_config(self, path):
+        '''Replace camera, laser and relay settings without disturbing the XY stage.'''
+        if (
+            self.camera.camera is not None or self.laser.devices
+            or self.laser.relay.isOpen()
+        ):
+            raise RuntimeError('Disconnect the camera and lasers to load a config.')
+        if self.camera.bridge_worker is not None:
+            raise RuntimeError('Wait for the camera scan to finish and try again.')
+        config = load_quick_config(path)
+        self.camera.camera_list.refresh_list()
+        self.camera.apply_config(config.cameras, config.bridge_ports)
+        self.laser.apply_config(config)
+        self.record_config(path, config)
+
+    def show_config(self):
+        '''Show the saved values, including offline cameras and inactive presets.'''
+        dialog = QtWidgets.QDialog(self)
+        dialog.setWindowTitle('Saved device settings')
+        layout = QtWidgets.QVBoxLayout(dialog)
+        path = QtWidgets.QLabel(str(self.config_path))
+        path.setWordWrap(True)
+        path.setTextInteractionFlags(
+            QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        layout.addWidget(path)
+        tree = QtWidgets.QTreeWidget()
+        tree.setHeaderLabels(['Setting', 'Saved value'])
+
+        def add(parent, key, value):
+            item = QtWidgets.QTreeWidgetItem(parent, [str(key)])
+            if isinstance(value, dict):
+                for field, child in value.items():
+                    add(item, field, child)
+            elif isinstance(value, list):
+                item.setText(1, str(len(value)))
+                for index, child in enumerate(value, 1):
+                    add(item, index, child)
+            else:
+                item.setText(1, str(value))
+
+        source = self.config.source
+        for key in DEVICE_SECTIONS:
+            if key in source:
+                add(tree, key, source[key])
+        tree.expandToDepth(1)
+        tree.resizeColumnToContents(0)
+        layout.addWidget(tree)
+        close = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.StandardButton.Close
+        )
+        close.rejected.connect(dialog.reject)
+        layout.addWidget(close)
+        dialog.resize(560, 520)
+        dialog.exec()
+        dialog.deleteLater()
+
     def closeEvent(self, event):
         if not self._closing:
             self._closing = True
@@ -998,7 +1126,8 @@ class QuickControls(QtWidgets.QMainWindow):
             self.centralWidget().setEnabled(False)
             if not self.laser.disconnect_devices():
                 QtWidgets.QMessageBox.warning(
-                    self, 'Laser and shutter', 'A shutdown command could not be confirmed.'
+                    self, 'Laser and shutter',
+                    'A shutdown command could not be confirmed.'
                 )
         camera_closed = self.camera.disconnect_camera()
         if not camera_closed or self.camera.bridge_worker or self.piezo.worker:

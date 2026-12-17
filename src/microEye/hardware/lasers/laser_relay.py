@@ -157,6 +157,11 @@ class LaserRelay:
         if not self.isOpen():
             self.__port.setPortName(value)
 
+    def getCommand(self, config: str = '') -> str:
+        '''Append the configured ALEX mode and trigger hold to shutter states.'''
+        alex = 'ALEXON' if self.isALEX() else 'ALEXOFF'
+        return f'{config}{alex}HOLD{self.hold()}\r'
+
     def sendConfig(self, config: str = None) -> bool:
         '''
         Send the RelayBox configuration command.
@@ -173,10 +178,7 @@ class LaserRelay:
                 raise ConnectionError('Device is not open.')
 
             if config is None:
-                config = (
-                    ('ALEXON' if self.isALEX() else 'ALEXOFF')
-                    + f'HOLD{self.hold()}\r'
-                )
+                config = self.getCommand()
 
             data = config.encode('utf-8')
             if self.__port.write(data) != len(data):
@@ -586,8 +588,7 @@ class LaserRelayController:
             The full configuration command to send to the laser relay,
             including the ALEXON/ALEXOFF and HOLD commands.
         '''
-        alex = 'ALEXON' if self.isALEX() else 'ALEXOFF'
-        return f'{config}{alex}HOLD{self.__relay.hold()}\r'
+        return self.__relay.getCommand(config)
 
     def get_config(self) -> dict:
         '''
